@@ -26,9 +26,10 @@ public static class ArticleSelector
         return RankCore(
             incoming.Concat(state.CacheNews).Concat(state.DeliveryRetries.Select(item => item.Article)),
             profile, reviewed, now, StateStore.ResolveCandidateCutoff(state, now, profile.LookbackHours),
-            state.ReviewedEvents.Select(item => item.EventKey).Concat(state.BlockedDeliveryIdentities),
+            state.ReviewedEvents.Select(item => item.EventKey),
             state.ReviewedEvents.Select(item => item.Title),
-            state.DeliveryRetries.Select(item => item.Article.Link));
+            state.DeliveryRetries.Select(item => item.Article.Link),
+            state.BlockedDeliveryIdentities);
     }
 
     public static List<ScoredArticle> Rank(
@@ -55,7 +56,8 @@ public static class ArticleSelector
         DateTimeOffset? notBefore,
         IEnumerable<string>? previouslyReviewedEventKeys,
         IEnumerable<string>? previouslyReviewedEventTitles,
-        IEnumerable<string>? forcedRetryLinks)
+        IEnumerable<string>? forcedRetryLinks,
+        IReadOnlySet<string>? blockedDeliveryIdentities = null)
     {
         var reviewedEvents = (previouslyReviewedEventKeys ?? Array.Empty<string>())
             .Where(key => !string.IsNullOrWhiteSpace(key))
@@ -145,6 +147,8 @@ public static class ArticleSelector
                 || (item.Result.Score >= profile.MinimumScore
                     && item.Result.MatchedPriorities.Count > 0))
             .Concat(revisions.Select(item => new { Result = item, IsForcedRetry = false }))
+            .Where(item => blockedDeliveryIdentities is not { Count: > 0 }
+                || !blockedDeliveryIdentities.Overlaps(item.Result.ReviewEventKeys))
             .OrderByDescending(item => item.IsForcedRetry)
             .ThenByDescending(item => item.Result.IsRevision)
             .ThenByDescending(item => item.Result.Score)

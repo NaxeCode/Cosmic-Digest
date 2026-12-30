@@ -51,7 +51,7 @@ dotnet run --no-launch-profile -- --inspect-outbox --json
 
 The report shows pending entries and recent outcomes with their times, reasons and idempotency keys. An ambiguous submission may already have reached the provider. Before 24 hours have elapsed since preparation, `--deliver-pending` reuses the exact encrypted message and key. At 24 hours replay stops. An accepted message is checked for status instead of submitted again. Complaints, bounces and terminal failures block automatic retries.
 
-Check the provider record before closing an expired entry. Replace `KEY` with the exact key from inspection and choose one command:
+An expired ambiguous entry pauses all later digests until you resolve it with `--resolve-expired`. Check the provider record first. Replace `KEY` with the exact key from inspection and choose one command:
 
 ```bash
 dotnet run -- --resolve-expired KEY --resolution confirmed-delivered --note "Confirmed in provider history"
@@ -62,7 +62,7 @@ Both choices require the original `OUTBOX_ENCRYPTION_KEY`. Both retire the paylo
 
 ## Why one writer
 
-One scheduled job owns each state file. It replaces the file atomically so readers see a complete snapshot. Two writers could each load the same snapshot and overwrite each other's reviews or delivery decisions. Pause the job before resolving an entry by hand. Use a separate data directory for experiments.
+The scheduled job commits `data/state.json`. It replaces the file atomically so readers see a complete snapshot. Two writers could each load the same snapshot and overwrite each other's reviews or delivery decisions. Pause the job before resolving an entry by hand and commit the updated `data/state.json` before resuming it. Use a separate data directory for experiments.
 
 ## Configuration
 

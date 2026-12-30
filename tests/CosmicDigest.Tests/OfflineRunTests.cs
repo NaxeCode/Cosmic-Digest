@@ -58,6 +58,29 @@ public sealed class OfflineRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Blocked_syndicated_event_with_a_new_version_does_not_hold_up_unrelated_news()
+    {
+        var copy = new NewsItem("Observatory releases camera firmware", "https://example.net/copy",
+            Start.AddMinutes(-10), "Wire");
+        var version = copy with { Title = copy.Title + " 4.2", Link = "https://example.org/update",
+            Published = Start.AddMinutes(-5), Source = "Desk" };
+        var blocked = EventIdentity.KeyFor(copy);
+        FileStore.Save(new StateOfWorld
+        {
+            BlockedDeliveryIdentities = [blocked],
+            ReviewedEvents = [new(blocked, Start.AddHours(-1), true, copy.Title)],
+            CacheNews = [copy, version]
+        });
+
+        using var http = new HttpClient(new Feed("Meteor survey begins tonight."));
+        Assert.Equal(0, await Run(http));
+        var message = Assert.Single(mail.Accepted).Value;
+        Assert.Contains("Meteor survey begins tonight", message.Text);
+        Assert.DoesNotContain("firmware", message.Text);
+        Assert.Equal(1, Assert.Single(FileStore.Load().RecentRuns).CandidateEventCount);
+    }
+
+    [Fact]
     public async Task Crash_before_final_save_replays_the_original_envelope_once_inside_the_window()
     {
         using var http = new HttpClient(new Feed("North camera released."));
