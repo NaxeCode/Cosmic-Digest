@@ -1,8 +1,8 @@
-# feedbrief
+# Ephemeris Digest
 
 A .NET 10 service that pulls RSS feeds, filters out repeat coverage, and sends a short email briefing only when something actually changed.
 
-Previously named `Cosmic-Digest`.
+[Open the briefing lab](https://naxe.dev/labs/cosmic-digest/#model/north-hold/reversed) to compare a release notice with a later hold and check the quote against its source.
 
 ## How it works
 
@@ -26,6 +26,12 @@ To prepare a local run without sending email:
 
 ```bash
 dotnet run -- --prepare-only
+```
+
+To export the briefing lab locally with sample reports:
+
+```bash
+dotnet run --project tools/BriefingLab -- ./artifacts/briefing
 ```
 
 ## Configuration
