@@ -7,10 +7,16 @@ A .NET 10 service that pulls RSS feeds, filters out repeat coverage, and sends a
 ## How it works
 
 1. Fetches configured RSS feeds with per source conditional caching (`ETag` / `Last-Modified`), retry backoff, and circuit breaking for broken feeds.
-2. Deduplicates and groups related coverage into a single event, then runs deterministic scoring for freshness, priority, trust, and novelty before any model call.
-3. Runs an optional LLM pass for items that clear the deterministic threshold, verifying quoted excerpts against the original source text before accepting the summary.
+2. Compares the visible title and summary with the last review of the same canonical link. It groups related coverage and scores new events for freshness, priority, trust, and novelty.
+3. Checks quotes in optional summaries against the original source text.
 4. Writes the prepared email to an encrypted outbox before sending through Resend with a stable idempotency key so interrupted runs retry safely without emailing twice.
 5. Skips sending altogether when nothing clears the materiality threshold.
+
+## Corrections at the same URL
+
+A publisher can put a camera on hold without changing the headline or publication date. Each review records a SHA256 fingerprint of the visible text, the publisher, publication and observation times, the previous fingerprint and the revision count. Formatting and spacing changes do not trigger a briefing. A change to the text gets a new delivery identity and enters selection as a revision, even when the headline still matches an earlier event.
+
+For older reviews that contain only a link, the service takes the baseline from the cached article. If no copy exists, the first observation establishes the baseline without sending the archive. A correction that predates that observation cannot be distinguished from the original.
 
 ## Running locally
 
@@ -34,9 +40,33 @@ To export the briefing lab locally with sample reports:
 dotnet run --project tools/BriefingLab -- ./artifacts/briefing
 ```
 
+## Inspect and resolve the outbox
+
+Set `DATA_DIR` to the directory containing `state.json`. It defaults to `./data`. Inspection reads only delivery metadata. It needs no encryption key, makes no network requests and leaves the file unchanged.
+
+```bash
+dotnet run -- --inspect-outbox
+dotnet run --no-launch-profile -- --inspect-outbox --json
+```
+
+The report shows pending entries and recent outcomes with their times, reasons and idempotency keys. An ambiguous submission may already have reached the provider. Before 24 hours have elapsed since preparation, `--deliver-pending` reuses the exact encrypted message and key. At 24 hours replay stops. An accepted message is checked for status instead of submitted again. Complaints, bounces and terminal failures block automatic retries.
+
+Check the provider record before closing an expired entry. Replace `KEY` with the exact key from inspection and choose one command:
+
+```bash
+dotnet run -- --resolve-expired KEY --resolution confirmed-delivered --note "Confirmed in provider history"
+dotnet run -- --resolve-expired KEY --resolution abandoned
+```
+
+Both choices require the original `OUTBOX_ENCRYPTION_KEY`. Both retire the payload and keep the items reviewed without sending mail. Only `confirmed-delivered` counts as a delivered digest. The audit record keeps the decision, time and optional encrypted note. Inspection never prints the note.
+
+## Why one writer
+
+One scheduled job owns each state file. It replaces the file atomically so readers see a complete snapshot. Two writers could each load the same snapshot and overwrite each other's reviews or delivery decisions. Pause the job before resolving an entry by hand. Use a separate data directory for experiments.
+
 ## Configuration
 
-Scheduled runs execute through `.github/workflows/daily-digest.yml` and read feed lists, recipient addresses, and API keys from environment variables (`RSS_FEEDS`, `MAIL_TO`, `MAIL_FROM`, `RESEND_API_KEY`, `OUTBOX_ENCRYPTION_KEY`, and optionally `OPENAI_API_KEY`).
+Scheduled runs use `.github/workflows/daily-digest.yml`. Set the feed list, addresses and delivery keys through `RSS_FEEDS`, `MAIL_TO`, `MAIL_FROM`, `RESEND_API_KEY` and `OUTBOX_ENCRYPTION_KEY`. Keep the storage key stable and separate from the provider key.
 
 ## License
 

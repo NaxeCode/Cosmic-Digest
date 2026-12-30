@@ -122,6 +122,21 @@ public sealed class DeliveryCoordinator(TimeProvider clock, IDeliveryTransport t
         return changed;
     }
 
+    internal static bool ResolveExpired(StateOfWorld state, string key, string resolution, string? note, DateTimeOffset now)
+    {
+        var pending = state.PendingDigestSends.SingleOrDefault(item => item.IdempotencyKey == key);
+        if (pending is null || !DigestIdempotency.ExpireIfNeeded(pending, now))
+            return false;
+
+        var audit = new OutboxResolution(key, pending.PreparedAtUtc, pending.StatusAtUtc ?? now, now, resolution, note);
+        state.OutboxResolutions.Add(audit);
+        state.BlockedDeliveryIdentities.Add(key);
+        var displayed = DigestIdempotency.ReviewedCandidates(pending, included: true);
+        Close(state, pending, displayed, now, null,
+            audit.Transition.Reason == DeliveryReason.ConfirmedDelivered ? DeliveryState.Delivered : DeliveryState.Resolved);
+        return true;
+    }
+
     private static void Close(StateOfWorld state, PendingDigestSend pending, IReadOnlyList<ScoredArticle> displayed,
         DateTimeOffset now, string? emailId, DeliveryState outcome)
     {

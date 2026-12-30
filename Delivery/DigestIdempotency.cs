@@ -6,7 +6,7 @@ public static class DigestIdempotency
 {
     private const int NonceSize = 12;
     private const int TagSize = 16;
-    private static readonly TimeSpan AutomaticReplayWindow = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan AutomaticReplayWindow = TimeSpan.FromHours(24);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static PreparedDigestSend Prepare(

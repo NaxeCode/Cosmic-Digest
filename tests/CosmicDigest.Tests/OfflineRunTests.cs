@@ -256,6 +256,110 @@ public sealed class OfflineRunTests : IDisposable
         Assert.DoesNotContain(Url, File.ReadAllText(StatePath));
     }
 
+    [Fact]
+    public void Inspection_uses_only_metadata_without_a_key_even_with_unreadable_private_content()
+    {
+        const string json = """
+            {
+              "ProtectionVersion":2,
+              "CacheNews":[{"Link":"enc:v1:private-invalid-envelope"}],
+              "PendingDigestSends":[
+                {"IdempotencyKey":"cosmic-digest-new","PreparedAtUtc":"2026-11-01T11:00:00Z",
+                 "PayloadCiphertext":"private payload","ReviewedItems":[{"Article":{"Title":"private title"}}]},
+                {"IdempotencyKey":"cosmic-digest-unknown","PreparedAtUtc":"2026-11-01T10:00:00Z",
+                 "Transition":{"State":"Ambiguous","Reason":"ResponseUnavailable"}},
+                {"IdempotencyKey":"cosmic-digest-old","PreparedAtUtc":"2026-10-31T12:00:00Z"}
+              ],
+              "Deliveries":[{"EmailId":"private id","Subject":"private subject","Status":"bounced",
+                "SentAtUtc":"2026-10-30T12:00:00Z","StatusAtUtc":"2026-10-30T12:05:00Z",
+                "IdempotencyKey":"cosmic-digest-bounce"}]
+            }
+            """;
+        File.WriteAllText(StatePath, json);
+        using var text = new StringWriter();
+        Assert.Equal(0, OutboxCommands.Run(["--inspect-outbox"], directory.FullName, null, clock, text));
+        Assert.Contains("Prepared", text.ToString());
+        Assert.Contains("Ambiguous", text.ToString());
+        Assert.Contains("Expired", text.ToString());
+        Assert.Contains("cosmic-digest-bounce", text.ToString());
+        Assert.Contains("Bounced", text.ToString());
+        Assert.Contains("2026-10-30T12:05:00", text.ToString());
+        Assert.DoesNotContain("private", text.ToString());
+        using var output = new StringWriter();
+        Assert.Equal(0, OutboxCommands.Run(["--inspect-outbox", "--json"], directory.FullName, "wrong", clock, output));
+        using var report = JsonDocument.Parse(output.ToString());
+        var pending = report.RootElement.GetProperty("pending").EnumerateArray()
+            .ToDictionary(row => row.GetProperty("idempotencyKey").GetString()!);
+        Assert.Equal("Expired", pending["cosmic-digest-old"].GetProperty("state").GetString());
+        Assert.Equal("Ambiguous", pending["cosmic-digest-unknown"].GetProperty("state").GetString());
+        Assert.Equal("Prepared", pending["cosmic-digest-new"].GetProperty("state").GetString());
+        Assert.Equal("Suppressed", Assert.Single(report.RootElement.GetProperty("recent").EnumerateArray())
+            .GetProperty("state").GetString());
+        Assert.DoesNotContain("private", output.ToString());
+        Assert.Equal(json, File.ReadAllText(StatePath));
+    }
+
+    [Theory]
+    [InlineData("confirmed-delivered", true)]
+    [InlineData("abandoned", false)]
+    public async Task Expired_unknown_acceptance_is_closed_once_with_a_private_audit_note(string resolution, bool confirmed)
+    {
+        using var http = new HttpClient(new Feed("North camera released.", "North camera released."));
+        mail.LoseResponse = true;
+        Assert.Equal(1, await Run(http));
+        var key = Assert.Single(mail.Attempts).Key;
+        clock.Now = Start.AddHours(25);
+        Assert.Equal(1, await Run());
+        using var output = new StringWriter();
+        int Command(params string[] args) => OutboxCommands.Run(args, directory.FullName, Key, clock, output);
+        Assert.Equal(0, Command("--inspect-outbox", "--json"));
+        Assert.Contains("Expired", output.ToString());
+        Assert.Contains(key, output.ToString());
+        clock.Now = Start.AddHours(26);
+        const string note = "Private confirmation ticket 414";
+        Assert.Equal(0, Command("--resolve-expired", key, "--resolution", resolution, "--note", note));
+        var state = FileStore.Load();
+        Assert.Empty(state.PendingDigestSends);
+        Assert.Empty(state.DeliveryRetries);
+        Assert.Empty(state.Deliveries);
+        Assert.Equal(confirmed, state.LastDigestUtc.HasValue);
+        var audit = Assert.Single(state.OutboxResolutions);
+        Assert.Equal(key, audit.IdempotencyKey);
+        Assert.Equal(Start.AddHours(25), audit.ExpiredAtUtc);
+        Assert.Equal(clock.Now, audit.ResolvedAtUtc);
+        Assert.Equal(resolution, audit.Resolution);
+        Assert.Equal(note, audit.Note);
+        var saved = File.ReadAllText(StatePath);
+        Assert.DoesNotContain(note, saved);
+        Assert.NotEqual(0, Command("--resolve-expired", key, "--resolution", resolution));
+        Assert.Equal(saved, File.ReadAllText(StatePath));
+        Assert.Equal(0, Command("--inspect-outbox"));
+        Assert.Contains("Resolved", output.ToString());
+        Assert.DoesNotContain(note, output.ToString());
+        Assert.Equal(0, await Run(http));
+        Assert.Single(mail.Attempts);
+    }
+
+    [Fact]
+    public async Task Invalid_resolution_never_edits_the_file_or_submits_mail()
+    {
+        using var http = new HttpClient(new Feed("North camera released."));
+        Assert.Equal(0, await Run(http, prepareOnly: true));
+        var key = Assert.Single(FileStore.Load().PendingDigestSends).IdempotencyKey;
+        var saved = File.ReadAllText(StatePath);
+        int Command(params string[] args) => OutboxCommands.Run(args, directory.FullName, Key, clock, TextWriter.Null);
+        Assert.NotEqual(0, Command("--resolve-expired", key, "--resolution", "abandoned"));
+        clock.Now = Start.AddDays(2);
+        Assert.NotEqual(0, Command("--resolve-expired", "other", "--resolution", "abandoned"));
+        Assert.NotEqual(0, Command("--resolve-expired", key, "--resolution", "retry"));
+        Assert.NotEqual(0, Command("--resolve-expired", key, "--resolution", "abandoned", "--note"));
+        Assert.NotEqual(0, Command("--inspect-outbox", "--deliver-pending"));
+        Assert.Equal(saved, File.ReadAllText(StatePath));
+        Assert.Empty(mail.Attempts);
+        Assert.Equal(0, Command("--resolve-expired", key, "--resolution", "abandoned"));
+        Assert.Null(Assert.Single(FileStore.Load().OutboxResolutions).Note);
+    }
+
     private sealed class Feed(params string?[] summaries) : HttpMessageHandler
     {
         public List<string?> Validators { get; } = [];

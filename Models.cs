@@ -95,6 +95,18 @@ public sealed record DeliveryAttempt(
     public DeliveryTransition Transition => DeliveryTransition.FromProvider(Status);
 }
 
+public sealed record OutboxResolution(
+    string IdempotencyKey,
+    DateTimeOffset PreparedAtUtc,
+    DateTimeOffset ExpiredAtUtc,
+    DateTimeOffset ResolvedAtUtc,
+    string Resolution,
+    string? Note)
+{
+    public DeliveryTransition Transition => new(DeliveryState.Resolved,
+        Resolution == "confirmed-delivered" ? DeliveryReason.ConfirmedDelivered : DeliveryReason.Abandoned);
+}
+
 public sealed record PendingEmailPayload(
     string Sender,
     string Recipient,
@@ -197,6 +209,7 @@ public sealed class StateOfWorld
     public List<DeliveryAttempt> Deliveries { get; set; } = new();
     public HashSet<string> BlockedDeliveryIdentities { get; set; } = new(StringComparer.Ordinal);
     public List<PendingDigestSend> PendingDigestSends { get; set; } = new();
+    public List<OutboxResolution> OutboxResolutions { get; set; } = new();
     public List<DeliveryRetryItem> DeliveryRetries { get; set; } = new();
     public List<RunMetrics> RecentRuns { get; set; } = new();
 }

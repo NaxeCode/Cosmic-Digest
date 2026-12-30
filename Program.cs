@@ -2,15 +2,15 @@ using DotNetEnv;
 
 Env.Load(".env");
 
-if (args.Contains("--preview", StringComparer.OrdinalIgnoreCase))
-    return EmailPreviewWriter.Write();
-var prepareOnly = args.Contains("--prepare-only", StringComparer.OrdinalIgnoreCase);
-var deliverPendingOnly = args.Contains("--deliver-pending", StringComparer.OrdinalIgnoreCase);
-if (prepareOnly && deliverPendingOnly)
-    throw new ArgumentException("Choose either --prepare-only or --deliver-pending, not both.");
-
 var directory = Environment.GetEnvironmentVariable("DATA_DIR") ?? "./data";
 var encryptionKey = Environment.GetEnvironmentVariable("OUTBOX_ENCRYPTION_KEY");
+var command = args.Length == 1 ? args[0].ToLowerInvariant() : null;
+if (command == "--preview")
+    return EmailPreviewWriter.Write();
+var prepareOnly = command == "--prepare-only";
+var deliverPendingOnly = command == "--deliver-pending";
+if (args.Length > 0 && !prepareOnly && !deliverPendingOnly)
+    return OutboxCommands.Run(args, directory, encryptionKey, TimeProvider.System, Console.Out);
 if (string.IsNullOrWhiteSpace(encryptionKey))
 {
     Console.Error.WriteLine("OUTBOX_ENCRYPTION_KEY is required. Configure a stable key independent of RESEND_API_KEY.");

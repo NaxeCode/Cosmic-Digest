@@ -442,6 +442,8 @@ public static class StateStore
         StateOfWorld state,
         string? protectionKey)
     {
+        state.OutboxResolutions = state.OutboxResolutions.Select(audit => audit.Note is null
+            ? audit : audit with { Note = ProtectText(audit.Note, protectionKey) }).ToList();
         state.CacheNews = state.CacheNews
             .Select(article => ProtectArticle(article, protectionKey))
             .ToList();
@@ -533,6 +535,8 @@ public static class StateStore
         ProtectedTextRestorer restorer,
         bool restoreArticleIdentity)
     {
+        state.OutboxResolutions = state.OutboxResolutions.Select(audit => audit.Note is null
+            ? audit : audit with { Note = restorer.Restore(audit.Note) }).ToList();
         state.CacheNews = state.CacheNews
             .Select(article => RestoreArticle(article, restorer))
             .ToList();
@@ -623,7 +627,8 @@ public static class StateStore
             !string.IsNullOrEmpty(item.ETag) || !string.IsNullOrEmpty(item.LastError))
         || state.Deliveries.Any(item => item.IncludedItems is { Count: > 0 })
         || state.DeliveryRetries.Count > 0
-        || state.PendingDigestSends.Count > 0;
+        || state.PendingDigestSends.Count > 0
+        || state.OutboxResolutions.Any(audit => !string.IsNullOrEmpty(audit.Note));
 
     private sealed class ProtectedTextRestorer(
         string? protectionKey,
