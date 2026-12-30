@@ -14,6 +14,24 @@ public static class ArticleSelector
         string SourceKey);
 
     public static List<ScoredArticle> Rank(
+        IEnumerable<NewsItem> incoming,
+        BriefingProfile profile,
+        StateOfWorld state,
+        DateTimeOffset now)
+    {
+        var reviewed = new Dictionary<string, ContentRevision?>(StringComparer.Ordinal);
+        foreach (var item in state.ReviewedArticles)
+            reviewed.TryAdd(item.Link, item.Revision);
+
+        return RankCore(
+            incoming.Concat(state.CacheNews).Concat(state.DeliveryRetries.Select(item => item.Article)),
+            profile, reviewed, now, StateStore.ResolveCandidateCutoff(state, now, profile.LookbackHours),
+            state.ReviewedEvents.Select(item => item.EventKey),
+            state.ReviewedEvents.Select(item => item.Title),
+            state.DeliveryRetries.Select(item => item.Article.Link));
+    }
+
+    public static List<ScoredArticle> Rank(
         IEnumerable<NewsItem> articles,
         BriefingProfile profile,
         IEnumerable<string> previouslySentLinks,
@@ -23,10 +41,22 @@ public static class ArticleSelector
         IEnumerable<string>? previouslyReviewedEventTitles = null,
         IEnumerable<string>? forcedRetryLinks = null)
     {
-        var sent = previouslySentLinks
-            .Select(ComparisonLink)
-            .Where(link => !string.IsNullOrWhiteSpace(link))
-            .ToHashSet(StringComparer.Ordinal);
+        var reviewed = previouslySentLinks.Select(ComparisonLink).Distinct(StringComparer.Ordinal)
+            .ToDictionary(link => link, _ => (ContentRevision?)null, StringComparer.Ordinal);
+        return RankCore(articles, profile, reviewed, now, notBefore,
+            previouslyReviewedEventKeys, previouslyReviewedEventTitles, forcedRetryLinks);
+    }
+
+    private static List<ScoredArticle> RankCore(
+        IEnumerable<NewsItem> articles,
+        BriefingProfile profile,
+        IReadOnlyDictionary<string, ContentRevision?> reviewed,
+        DateTimeOffset now,
+        DateTimeOffset? notBefore,
+        IEnumerable<string>? previouslyReviewedEventKeys,
+        IEnumerable<string>? previouslyReviewedEventTitles,
+        IEnumerable<string>? forcedRetryLinks)
+    {
         var reviewedEvents = (previouslyReviewedEventKeys ?? Array.Empty<string>())
             .Where(key => !string.IsNullOrWhiteSpace(key))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -49,22 +79,39 @@ public static class ArticleSelector
 
         var cutoff = notBefore ?? now.AddHours(-profile.LookbackHours);
         var clusterInputLimit = Math.Clamp(profile.CandidateLimit * 12, 120, 480);
-        var precluster = articles
-            .Where(article => !string.IsNullOrWhiteSpace(article.Link))
-            .Where(article =>
-                (article.Published >= cutoff
-                    || forcedRetries.Contains(ComparisonLink(article.Link)))
-                && article.Published <= now.AddHours(2))
-            .Where(article => !sent.Contains(ComparisonLink(article.Link)))
-            .GroupBy(article => ComparisonLink(article.Link), StringComparer.Ordinal)
-            .Select(group => group.OrderByDescending(article => article.Published).First())
-            .Select(article => SourceIdentity.Rehydrate(article, profile))
-            .Select(article => new PreclusterCandidate(
-                article,
-                forcedRetries.Contains(ComparisonLink(article.Link)),
-                ScoreArticle(article, profile, now),
-                ResolveSourceKey(article)))
-            .ToList();
+        var precluster = new List<PreclusterCandidate>();
+        var revisions = new List<ScoredArticle>();
+        foreach (var group in articles.Where(item => item.Published <= now.AddHours(2))
+            .GroupBy(item => ComparisonLink(item.Link), StringComparer.Ordinal))
+        {
+            var link = group.Key;
+            if (link.Length == 0)
+                continue;
+            var article = group.MaxBy(item => item.Published)!;
+            if (reviewed.TryGetValue(link, out var previous))
+            {
+                if (previous is null)
+                    continue;
+                var revision = ContentRevision.Observe(article, now, previous);
+                if (revision == previous)
+                    continue;
+
+                // An unchanged title or a newer syndicated copy cannot speak for a revised notice.
+                var corrected = ScoreArticle(SourceIdentity.Rehydrate(article, profile), profile, now);
+                revisions.Add(corrected with
+                {
+                    Revision = revision,
+                    EventKey = EventIdentity.RevisionKey(link, revision)
+                });
+                continue;
+            }
+
+            var retry = forcedRetries.Contains(link);
+            if (!retry && article.Published < cutoff)
+                continue;
+            article = SourceIdentity.Rehydrate(article, profile);
+            precluster.Add(new(article, retry, ScoreArticle(article, profile, now), ResolveSourceKey(article)));
+        }
         var eligible = SelectFairClusterInput(precluster, clusterInputLimit)
             .Select(item => item.Article)
             .ToList();
@@ -97,7 +144,9 @@ public static class ArticleSelector
             .Where(item => item.IsForcedRetry
                 || (item.Result.Score >= profile.MinimumScore
                     && item.Result.MatchedPriorities.Count > 0))
+            .Concat(revisions.Select(item => new { Result = item, IsForcedRetry = false }))
             .OrderByDescending(item => item.IsForcedRetry)
+            .ThenByDescending(item => item.Result.IsRevision)
             .ThenByDescending(item => item.Result.Score)
             .ThenByDescending(item => item.Result.Article.Published)
             .Take(profile.CandidateLimit)

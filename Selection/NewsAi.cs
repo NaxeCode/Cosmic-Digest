@@ -137,8 +137,12 @@ public static class NewsAi
             Items = selected.Select((candidate, index) => new BriefingItem
             {
                 ArticleIndex = index + 1,
-                WhatChanged = PlainText(candidate.Article.Summary),
-                WhyItMatters = $"Matched: {string.Join(", ", candidate.MatchedPriorities)}.",
+                WhatChanged = candidate.IsRevision
+                    ? $"Revision: {PlainText(candidate.Article.Title)}. {PlainText(candidate.Article.Summary)}"
+                    : PlainText(candidate.Article.Summary),
+                WhyItMatters = candidate.IsRevision
+                    ? "The publisher changed a notice reviewed earlier."
+                    : $"Matched: {string.Join(", ", candidate.MatchedPriorities)}.",
                 Decision = "watch",
                 NextStep = "",
                 Confidence = "low"
@@ -185,6 +189,8 @@ public static class NewsAi
         {
             var candidate = candidates[i];
             sb.AppendLine($"ARTICLE {i + 1}");
+            if (candidate.IsRevision)
+                sb.AppendLine("Revision of a reviewed notice. Surface any hold, withdrawal or change in status supported by the current text.");
             sb.AppendLine($"Title: {SourceExcerpt.ForPrompt(candidate.Article.Title)}");
             sb.AppendLine($"Source: {PlainText(candidate.Article.Source)}");
             sb.AppendLine($"Published: {candidate.Article.Published:O}");

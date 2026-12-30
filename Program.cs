@@ -72,17 +72,8 @@ Console.WriteLine($"Sources healthy: {healthyFeeds}/{ingestion.Feeds.Count}; fet
 var keepDays = Math.Max(4, (int)Math.Ceiling(profile.LookbackHours / 24d) + 1);
 StateStore.AppendNews(state, ingestion.Articles, keepDays, now);
 
-var candidateCutoff = StateStore.ResolveCandidateCutoff(state, now, profile.LookbackHours);
 var retryArticles = state.DeliveryRetries.Select(item => item.Article).ToList();
-var candidates = ArticleSelector.Rank(
-    ingestion.Articles.Concat(state.CacheNews).Concat(retryArticles),
-    profile,
-    state.ReviewedArticles.Select(item => item.Link),
-    now,
-    candidateCutoff,
-    state.ReviewedEvents.Select(item => item.EventKey),
-    state.ReviewedEvents.Select(item => item.Title),
-    retryArticles.Select(item => item.Link));
+var candidates = ArticleSelector.Rank(ingestion.Articles, profile, state, now);
 
 Console.WriteLine($"Candidate events above threshold: {candidates.Count}");
 var metrics = new RunMetrics

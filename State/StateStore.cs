@@ -1,5 +1,6 @@
 ﻿// StateStore.cs
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 public static class StateStore
 {
@@ -11,6 +12,21 @@ public static class StateStore
         WriteIndented = true,
         PropertyNameCaseInsensitive = true
     };
+    private static readonly JsonSerializerOptions ReadOptions = new(J)
+    {
+        Converters = { new ReviewedArticleReader() }
+    };
+
+    private sealed class ReviewedArticleReader : JsonConverter<ReviewedArticle>
+    {
+        public override ReviewedArticle Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String
+                ? new(reader.GetString()!, default, true)
+                : JsonSerializer.Deserialize<ReviewedArticle>(ref reader, J)!;
+
+        public override void Write(Utf8JsonWriter writer, ReviewedArticle value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, value, J);
+    }
 
     public static StateOfWorld Load()
     {
@@ -24,7 +40,7 @@ public static class StateStore
         string json,
         string? protectionKey)
     {
-        var state = JsonSerializer.Deserialize<StateOfWorld>(json, J) ?? new StateOfWorld();
+        var state = JsonSerializer.Deserialize<StateOfWorld>(json, ReadOptions) ?? new StateOfWorld();
         state.CacheNews ??= new();
         state.ReviewedArticles ??= new();
         state.ReviewedEvents ??= new();
@@ -71,6 +87,7 @@ public static class StateStore
                 "Durable state decryption failed. Restore the correct OUTBOX_ENCRYPTION_KEY before running again.");
         }
         SanitizeDurableSourceMetadata(state);
+        SeedMissingRevisions(state, state.CacheNews, state.LastRunUtc);
         return state;
     }
 
@@ -114,9 +131,15 @@ public static class StateStore
         DateTimeOffset? now = null)
     {
         var incoming = items.Select(SourceIdentity.PrepareForProtectedStorage).ToList();
-        var cutoff = (now ?? DateTimeOffset.UtcNow).AddDays(-keepDays);
+        var observed = now ?? DateTimeOffset.UtcNow;
+        SeedMissingRevisions(s, incoming, observed);
+        var cutoff = observed.AddDays(-keepDays);
+        // A publisher can keep or correct the original publication date. Prefer the live copy.
+        var refreshed = incoming.Select(item => SourceIdentity.ArticleComparisonLink(item.Link))
+            .ToHashSet(StringComparer.Ordinal);
         s.CacheNews = incoming
-            .Concat(s.CacheNews.Select(SourceIdentity.PrepareForProtectedStorage))
+            .Concat(s.CacheNews.Where(item => !refreshed.Contains(SourceIdentity.ArticleComparisonLink(item.Link)))
+                .Select(SourceIdentity.PrepareForProtectedStorage))
             .Where(item => item.Published >= cutoff)
             .Where(item => !string.IsNullOrWhiteSpace(item.Link))
             .GroupBy(item => SourceIdentity.ArticleComparisonLink(item.Link), StringComparer.Ordinal)
@@ -126,6 +149,25 @@ public static class StateStore
                 .First())
             .OrderByDescending(item => item.Published)
             .ToList();
+    }
+
+    private static void SeedMissingRevisions(
+        StateOfWorld state, IReadOnlyList<NewsItem> articles, DateTimeOffset? observed)
+    {
+        if (articles.Count == 0 || !state.ReviewedArticles.Any(item => item.Revision is null))
+            return;
+
+        var byLink = articles.GroupBy(item => SourceIdentity.ArticleComparisonLink(item.Link), StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.MaxBy(item => item.Published)!, StringComparer.Ordinal);
+        for (var i = 0; i < state.ReviewedArticles.Count; i++)
+        {
+            var item = state.ReviewedArticles[i];
+            if (item.Revision is null && byLink.TryGetValue(item.Link, out var article))
+            {
+                var at = observed ?? (item.ReviewedAtUtc == default ? article.Published : item.ReviewedAtUtc);
+                state.ReviewedArticles[i] = item with { Revision = ContentRevision.Observe(article, at) };
+            }
+        }
     }
 
     public static void MarkReviewed(
@@ -151,7 +193,8 @@ public static class StateStore
                 link,
                 reviewedAtUtc,
                 includedLinks.Contains(link),
-                deliveryEmailId);
+                deliveryEmailId,
+                candidate.Revision ?? ContentRevision.Observe(candidate.Article, reviewedAtUtc));
         }));
         state.ReviewedEvents.AddRange(candidateList.SelectMany(candidate =>
             ResolveEventIdentities(candidate)
@@ -170,9 +213,10 @@ public static class StateStore
     {
         var cutoff = now.AddDays(-keepDays);
         state.ReviewedArticles = state.ReviewedArticles
+            .Select(item => item.ReviewedAtUtc == default ? item with { ReviewedAtUtc = now } : item)
             .Where(item => item.ReviewedAtUtc >= cutoff)
             .GroupBy(item => item.Link, StringComparer.Ordinal)
-            .Select(group => group.OrderByDescending(item => item.ReviewedAtUtc).First())
+            .Select(group => group.OrderBy(item => item.ReviewedAtUtc).Last())
             .OrderByDescending(item => item.ReviewedAtUtc)
             .ToList();
         state.ReviewedEvents = state.ReviewedEvents
@@ -406,7 +450,11 @@ public static class StateStore
             .Select(article => ProtectArticle(article, protectionKey))
             .ToList();
         state.ReviewedArticles = state.ReviewedArticles
-            .Select(item => item with { Link = ProtectText(item.Link, protectionKey) })
+            .Select(item => item with
+            {
+                Link = ProtectText(item.Link, protectionKey),
+                Revision = ProtectRevision(item.Revision, protectionKey)
+            })
             .ToList();
         state.ReviewedEvents = state.ReviewedEvents
             .Select(item => item with { Title = ProtectText(item.Title, protectionKey) })
@@ -442,6 +490,7 @@ public static class StateStore
             {
                 item.Article = ProtectArticle(item.Article, protectionKey);
                 item.ArticleIdentity = ProtectText(item.ArticleIdentity, protectionKey);
+                item.Revision = ProtectRevision(item.Revision, protectionKey);
                 item.EventTitles = item.EventTitles
                     .Select(title => ProtectText(title, protectionKey))
                     .ToList();
@@ -492,7 +541,11 @@ public static class StateStore
             .Select(article => RestoreArticle(article, restorer))
             .ToList();
         state.ReviewedArticles = state.ReviewedArticles
-            .Select(item => item with { Link = restorer.Restore(item.Link) })
+            .Select(item => item with
+            {
+                Link = restorer.Restore(item.Link),
+                Revision = RestoreRevision(item.Revision, restorer)
+            })
             .ToList();
         state.ReviewedEvents = state.ReviewedEvents
             .Select(item => item with { Title = restorer.Restore(item.Title) })
@@ -527,6 +580,7 @@ public static class StateStore
             foreach (var item in pending.ReviewedItems)
             {
                 item.Article = RestoreArticle(item.Article, restorer);
+                item.Revision = RestoreRevision(item.Revision, restorer);
                 if (restoreArticleIdentity)
                     item.ArticleIdentity = restorer.Restore(item.ArticleIdentity);
                 item.EventTitles = item.EventTitles
@@ -535,6 +589,12 @@ public static class StateStore
             }
         }
     }
+
+    private static ContentRevision? ProtectRevision(ContentRevision? revision, string? key) =>
+        revision is null ? null : revision with { Publisher = ProtectText(revision.Publisher, key) };
+
+    private static ContentRevision? RestoreRevision(ContentRevision? revision, ProtectedTextRestorer restorer) =>
+        revision is null ? null : revision with { Publisher = restorer.Restore(revision.Publisher) };
 
     private static NewsItem ProtectArticle(NewsItem article, string? protectionKey) =>
         article with

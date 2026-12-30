@@ -123,6 +123,24 @@ public static partial class EventIdentity
         }).ToList();
     }
 
+    public static string ContentFingerprint(NewsItem article)
+    {
+        static string Visible(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return "";
+            var visible = InlineMarkup().Replace(text, "");
+            return Whitespace().Replace(ArticleText.ToPlainText(visible), " ").Trim().Normalize();
+        }
+
+        var content = Visible(article.Title) + "\n" + Visible(article.Summary);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+    }
+
+    // A correction must not share the delivery identity of an unchanged headline.
+    internal static string RevisionKey(string link, ContentRevision revision) =>
+        HashSeed($"{link}\n{revision.Count}\n{revision.Fingerprint}");
+
     public static string KeyFor(NewsItem article)
     {
         var titleKey = KeyForTitle(article.Title);
@@ -210,8 +228,8 @@ public static partial class EventIdentity
             {
                 "cancel" or "cancels" or "canceled" or "cancelled" or "cancellation" => ClaimStatus.Cancelled,
                 "delay" or "delays" or "delayed" or "postpone" or "postpones" or "postponed" => ClaimStatus.Delayed,
-                "withdraw" or "withdraws" or "withdrawn" or "retract" or "retracts" or "retracted" => ClaimStatus.Withdrawn,
-                "suspend" or "suspends" or "suspended" or "suspension" => ClaimStatus.Suspended,
+                "withdraw" or "withdraws" or "withdrawn" or "withdrawal" or "retract" or "retracts" or "retracted" or "retraction" => ClaimStatus.Withdrawn,
+                "hold" or "holds" or "suspend" or "suspends" or "suspended" or "suspension" => ClaimStatus.Suspended,
                 "deny" or "denies" or "denied" or "denial" => ClaimStatus.Denied,
                 "resume" or "resumes" or "resumed" or "reinstate" or "reinstates" or "reinstated" => ClaimStatus.Resumed,
                 _ => ClaimStatus.None
@@ -445,6 +463,12 @@ public static partial class EventIdentity
     private static string HashSeed(string seed) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(seed)))[..24]
             .ToLowerInvariant();
+
+    [GeneratedRegex(@"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>|</?(?:a|b|em|i|u|s|span|strong|small|mark|font|sup|sub|code)\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex InlineMarkup();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
 
     [GeneratedRegex(@"\b(?:not|no|never|neither|nor|without|cannot)\b|n['’]t\b", RegexOptions.CultureInvariant)]
     private static partial Regex NegationPattern();

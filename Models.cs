@@ -18,6 +18,10 @@ public sealed record ScoredArticle(
     IReadOnlyList<string>? IdentityKeys = null,
     IReadOnlyList<string>? IdentityTitles = null)
 {
+    public ContentRevision? Revision { get; init; }
+    public string? PreviousFingerprint => Revision?.PreviousFingerprint;
+    public bool IsRevision => PreviousFingerprint is not null;
+
     public IReadOnlyList<string> EvidenceSources =>
         Sources is { Count: > 0 } ? Sources : new[] { Article.Source };
 
@@ -32,11 +36,30 @@ public sealed record ScoredArticle(
             };
 }
 
+public sealed record ContentRevision(
+    string Fingerprint,
+    string Publisher,
+    DateTimeOffset PublishedAtUtc,
+    DateTimeOffset ObservedAtUtc,
+    string? PreviousFingerprint,
+    int Count)
+{
+    public static ContentRevision Observe(NewsItem article, DateTimeOffset now, ContentRevision? previous = null)
+    {
+        var fingerprint = EventIdentity.ContentFingerprint(article);
+        return previous?.Fingerprint == fingerprint
+            ? previous
+            : new(fingerprint, PublisherIdentity.For(article), article.Published, now,
+                previous?.Fingerprint, (previous?.Count ?? 0) + 1);
+    }
+}
+
 public sealed record ReviewedArticle(
     string Link,
     DateTimeOffset ReviewedAtUtc,
     bool Included,
-    string? DeliveryEmailId = null);
+    string? DeliveryEmailId = null,
+    ContentRevision? Revision = null);
 
 public sealed record ReviewedEvent(
     string EventKey,
@@ -84,6 +107,7 @@ public sealed class PendingDigestItem
 {
     public NewsItem Article { get; set; } = new("", "", DateTimeOffset.MinValue, "");
     public string ArticleIdentity { get; set; } = "";
+    public ContentRevision? Revision { get; set; }
     public List<string> EventKeys { get; set; } = new();
     public List<string> EventTitles { get; set; } = new();
     public bool Included { get; set; }

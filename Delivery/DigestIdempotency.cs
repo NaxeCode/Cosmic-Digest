@@ -95,7 +95,7 @@ public static class DigestIdempotency
                     Array.Empty<string>(),
                     eventKeys.FirstOrDefault() ?? EventIdentity.KeyFor(item.Article),
                     IdentityKeys: eventKeys,
-                    IdentityTitles: titles);
+                    IdentityTitles: titles) { Revision = item.Revision };
             })
             .ToList();
 
@@ -168,6 +168,7 @@ public static class DigestIdempotency
             {
                 Article = SourceIdentity.PrepareForProtectedStorage(item.Article),
                 ArticleIdentity = SourceIdentity.ArticleComparisonLink(item.Article.Link),
+                Revision = item.Revision,
                 EventKeys = eventKeys,
                 EventTitles = eventTitles,
                 Included = includedLinks.Contains(SourceIdentity.ArticleComparisonLink(item.Article.Link))
