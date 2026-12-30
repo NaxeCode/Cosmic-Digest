@@ -5,8 +5,6 @@ using System.Text.Json.Serialization;
 public static class StateStore
 {
     private const int CurrentProtectionVersion = 2;
-    static readonly string DataDir = Environment.GetEnvironmentVariable("DATA_DIR") ?? "./data";
-    static readonly string PathFile = Path.Combine(DataDir, "state.json");
     static readonly JsonSerializerOptions J = new()
     {
         WriteIndented = true,
@@ -26,14 +24,6 @@ public static class StateStore
 
         public override void Write(Utf8JsonWriter writer, ReviewedArticle value, JsonSerializerOptions options) =>
             JsonSerializer.Serialize(writer, value, J);
-    }
-
-    public static StateOfWorld Load()
-    {
-        if (!File.Exists(PathFile)) return new StateOfWorld();
-        return DeserializeFromStorage(
-            File.ReadAllText(PathFile),
-            Environment.GetEnvironmentVariable("OUTBOX_ENCRYPTION_KEY"));
     }
 
     public static StateOfWorld DeserializeFromStorage(
@@ -88,20 +78,10 @@ public static class StateStore
         }
         SanitizeDurableSourceMetadata(state);
         SeedMissingRevisions(state, state.CacheNews, state.LastRunUtc);
+        foreach (var delivery in state.Deliveries)
+            RememberTerminalFailure(state, delivery);
+        state.DeliveryRetries.RemoveAll(item => state.BlockedDeliveryIdentities.Contains(EventIdentity.KeyFor(item.Article)));
         return state;
-    }
-
-    public static void Save(StateOfWorld s)
-    {
-        SanitizeDurableSourceMetadata(s);
-        Directory.CreateDirectory(DataDir);
-        var temporaryPath = PathFile + ".tmp";
-        File.WriteAllText(
-            temporaryPath,
-            SerializeForStorage(
-                s,
-                Environment.GetEnvironmentVariable("OUTBOX_ENCRYPTION_KEY")));
-        File.Move(temporaryPath, PathFile, true);
     }
 
     public static string SerializeForStorage(
@@ -175,7 +155,8 @@ public static class StateStore
         IEnumerable<ScoredArticle> candidates,
         IEnumerable<ScoredArticle> included,
         DateTimeOffset reviewedAtUtc,
-        string? deliveryEmailId = null)
+        string? deliveryEmailId = null,
+        DateTimeOffset? observedAtUtc = null)
     {
         var includedLinks = included
             .Select(candidate => SourceIdentity.ArticleComparisonLink(candidate.Article.Link))
@@ -194,7 +175,7 @@ public static class StateStore
                 reviewedAtUtc,
                 includedLinks.Contains(link),
                 deliveryEmailId,
-                candidate.Revision ?? ContentRevision.Observe(candidate.Article, reviewedAtUtc));
+                candidate.Revision ?? ContentRevision.Observe(candidate.Article, observedAtUtc ?? reviewedAtUtc));
         }));
         state.ReviewedEvents.AddRange(candidateList.SelectMany(candidate =>
             ResolveEventIdentities(candidate)
@@ -289,15 +270,29 @@ public static class StateStore
                 .Where(item => !string.IsNullOrWhiteSpace(item.Link))
                 .ToList()
         };
+        RememberTerminalFailure(state, sanitized);
         state.Deliveries.Add(sanitized);
         state.Deliveries = state.Deliveries
             .GroupBy(item => item.EmailId, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.OrderByDescending(item => item.StatusAtUtc).First())
+            .Select(group => group.OrderBy(item => item.StatusAtUtc).Last())
             .OrderByDescending(item => item.SentAtUtc)
             .ToList();
         var terminalCount = 0;
         state.Deliveries.RemoveAll(item =>
             ResendDeliveryStatus.IsTerminal(item.Status) && ++terminalCount > 45);
+    }
+
+    // Keep only opaque identities beyond the bounded history, never the message or recipient.
+    private static void RememberTerminalFailure(StateOfWorld state, DeliveryAttempt delivery)
+    {
+        if (!ResendDeliveryStatus.IsNonRetryableFailure(delivery.Status))
+            return;
+        if (delivery.IdempotencyKey is { Length: > 0 } key)
+            state.BlockedDeliveryIdentities.Add(key);
+        if (delivery.IncludedEventKeys is { Count: > 0 } keys)
+            state.BlockedDeliveryIdentities.UnionWith(keys);
+        else if (delivery.IncludedItems is not null)
+            state.BlockedDeliveryIdentities.UnionWith(delivery.IncludedItems.Select(EventIdentity.KeyFor));
     }
 
     public static bool RestoreEligibilityForFailedDelivery(
@@ -306,7 +301,7 @@ public static class StateStore
         DateTimeOffset queuedAtUtc)
     {
         var emailId = delivery.EmailId;
-        if (string.IsNullOrWhiteSpace(emailId))
+        if (string.IsNullOrWhiteSpace(emailId) || !ResendDeliveryStatus.IsRetryableFailure(delivery.Status))
             return false;
 
         var removedArticles = state.ReviewedArticles.RemoveAll(item =>
@@ -331,7 +326,8 @@ public static class StateStore
             .Select(item => SourceIdentity.ArticleComparisonLink(item.Article.Link))
             .ToHashSet(StringComparer.Ordinal);
         state.DeliveryRetries.AddRange(articles
-            .Where(article => !string.IsNullOrWhiteSpace(article.Link))
+            .Where(article => !string.IsNullOrWhiteSpace(article.Link)
+                && !state.BlockedDeliveryIdentities.Contains(EventIdentity.KeyFor(article)))
             .Select(SourceIdentity.PrepareForProtectedStorage)
             .Where(article => !string.IsNullOrWhiteSpace(article.Link))
             .Select(article => new DeliveryRetryItem(article, queuedAtUtc)));

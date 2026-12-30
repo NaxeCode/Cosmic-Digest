@@ -8,20 +8,44 @@ public sealed record ResendSendResult(string EmailId, string Status);
 public static class ResendDeliveryStatus
 {
     public static bool IsRetryableFailure(string? status) =>
-        status is "bounced" or "failed" or "canceled" or "request_rejected";
+        status == "request_rejected";
 
     public static bool IsComplaint(string? status) => status == "complained";
 
     public static bool IsSuppressed(string? status) => status == "suppressed";
 
     public static bool IsNonRetryableFailure(string? status) =>
-        IsComplaint(status) || IsSuppressed(status);
+        status is not null && DeliveryTransition.FromProvider(status).State
+            is DeliveryState.Suppressed or DeliveryState.Complained;
 
     public static bool IsTerminal(string? status) =>
         status == "delivered" || IsNonRetryableFailure(status) || IsRetryableFailure(status);
 
     public static bool IsPending(string? status) =>
         status is "accepted" or "queued" or "scheduled" or "sent" or "delayed" or "delivery_delayed";
+}
+
+public sealed class ResendTransport(ResendEmailClient client, string apiKey, bool verify) : IDeliveryTransport
+{
+    public async Task<ResendSendResult> SendAsync(PendingEmailPayload payload, string key, CancellationToken token)
+    {
+        var result = await client.SendAsync(apiKey, payload.Sender, payload.Recipient, payload.Subject,
+            payload.Text, payload.Html, key, token);
+        if (!verify || !ResendDeliveryStatus.IsPending(result.Status))
+            return result;
+        try
+        {
+            return result with { Status = await client.WaitForLatestStatusAsync(apiKey, result.EmailId, token) };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            Console.Error.WriteLine($"Delivery verification unavailable: {ex.GetType().Name}. Keeping acceptance.");
+            return result;
+        }
+    }
+
+    public Task<string?> GetStatusAsync(string emailId, CancellationToken token) =>
+        client.GetStatusAsync(apiKey, emailId, token);
 }
 
 public sealed class ResendEmailClient : IDisposable

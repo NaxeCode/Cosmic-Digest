@@ -26,7 +26,7 @@ public static class ArticleSelector
         return RankCore(
             incoming.Concat(state.CacheNews).Concat(state.DeliveryRetries.Select(item => item.Article)),
             profile, reviewed, now, StateStore.ResolveCandidateCutoff(state, now, profile.LookbackHours),
-            state.ReviewedEvents.Select(item => item.EventKey),
+            state.ReviewedEvents.Select(item => item.EventKey).Concat(state.BlockedDeliveryIdentities),
             state.ReviewedEvents.Select(item => item.Title),
             state.DeliveryRetries.Select(item => item.Article.Link));
     }

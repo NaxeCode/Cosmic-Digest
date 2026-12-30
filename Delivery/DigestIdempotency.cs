@@ -29,12 +29,7 @@ public static class DigestIdempotency
             .OrderByDescending(item => item.PreparedAtUtc)
             .FirstOrDefault();
         if (existing is not null)
-        {
-            return new PreparedDigestSend(
-                existing,
-                DecryptPayload(existing, encryptionKey),
-                true);
-        }
+            return Resume(state, existing, encryptionKey, preparedAtUtc);
 
         var eventTitles = displayed
             .SelectMany(ResolveIdentityTitles)
@@ -46,32 +41,47 @@ public static class DigestIdempotency
         {
             IdempotencyKey = BuildKey(displayed, state.Deliveries),
             PreparedAtUtc = preparedAtUtc,
+            StatusAtUtc = preparedAtUtc,
             EventKeys = eventKeys,
             EventTitles = eventTitles,
             ReviewedItems = BuildReviewedItems(reviewed, displayed),
             PreparedMetrics = preparedMetrics
         };
+        if (IsBlocked(state, pending))
+            throw new InvalidOperationException("A terminal delivery cannot be retried.");
         EncryptPayload(pending, encryptionKey, payload);
         state.PendingDigestSends.Add(pending);
         return new PreparedDigestSend(pending, payload, false);
     }
 
-    public static PreparedDigestSend? ResumeOldest(StateOfWorld state, string encryptionKey)
+    public static PreparedDigestSend? ResumeOldest(StateOfWorld state, string encryptionKey, TimeProvider? clock = null)
     {
-        var pending = state.PendingDigestSends
-            .OrderBy(item => item.PreparedAtUtc)
-            .FirstOrDefault();
-        if (pending is null)
-            return null;
+        var pending = state.PendingDigestSends.MinBy(item => item.PreparedAtUtc);
+        return pending is null ? null : Resume(state, pending, encryptionKey, (clock ?? TimeProvider.System).GetUtcNow());
+    }
 
-        var age = DateTimeOffset.UtcNow - pending.PreparedAtUtc;
-        if (age >= AutomaticReplayWindow)
-        {
-            throw new InvalidOperationException(
-                "The oldest pending digest is outside Resend's 24-hour idempotency window. " +
-                "Automatic replay is blocked to avoid a duplicate delivery; inspect and explicitly resolve the durable outbox.");
-        }
+    internal static bool IsBlocked(StateOfWorld state, PendingDigestSend pending) =>
+        state.BlockedDeliveryIdentities.Contains(pending.IdempotencyKey)
+        || pending.EventKeys.Any(state.BlockedDeliveryIdentities.Contains);
 
+    internal static bool ExpireIfNeeded(PendingDigestSend pending, DateTimeOffset now)
+    {
+        if (pending.Transition.State == DeliveryState.Expired)
+            return true;
+        if (now - pending.PreparedAtUtc < AutomaticReplayWindow)
+            return false;
+        pending.Transition = new(DeliveryState.Expired, DeliveryReason.ReplayWindowElapsed);
+        pending.StatusAtUtc = now;
+        return true;
+    }
+
+    private static PreparedDigestSend Resume(
+        StateOfWorld state, PendingDigestSend pending, string encryptionKey, DateTimeOffset now)
+    {
+        if (ExpireIfNeeded(pending, now))
+            throw new InvalidOperationException("Outside the 24-hour idempotency window. Resolve the expired entry before continuing.");
+        if (IsBlocked(state, pending))
+            throw new InvalidOperationException("A terminal delivery cannot be retried.");
         return new PreparedDigestSend(pending, DecryptPayload(pending, encryptionKey), true);
     }
 
@@ -212,7 +222,7 @@ public static class DigestIdempotency
         }
     }
 
-    private static PendingEmailPayload DecryptPayload(PendingDigestSend pending, string encryptionKey)
+    internal static PendingEmailPayload DecryptPayload(PendingDigestSend pending, string encryptionKey)
     {
         if (string.IsNullOrWhiteSpace(pending.PayloadNonce)
             || string.IsNullOrWhiteSpace(pending.PayloadCiphertext)

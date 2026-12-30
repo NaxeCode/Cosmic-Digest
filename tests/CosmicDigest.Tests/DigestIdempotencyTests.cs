@@ -1,7 +1,7 @@
 public sealed class DigestIdempotencyTests
 {
     [Fact]
-    public void Key_stays_stable_for_ambiguous_retries_and_advances_after_terminal_failure()
+    public void Key_stays_stable_for_ambiguous_retries_and_advances_after_confirmed_request_rejection()
     {
         var now = DateTimeOffset.Parse("2026-09-03T12:00:00Z");
         var displayed = new[]
@@ -24,7 +24,7 @@ public sealed class DigestIdempotencyTests
         Assert.DoesNotContain("20260903", baseKey);
         Assert.Equal(baseKey, DigestIdempotency.BuildKey(displayed, new[] { pending }));
 
-        var failed = pending with { EmailId = "email-failed", Status = "bounced" };
+        var failed = pending with { EmailId = "email-failed", Status = "request_rejected" };
         var retryOne = DigestIdempotency.BuildKey(displayed, new[] { failed });
         Assert.Equal(baseKey + "-retry-1", retryOne);
 

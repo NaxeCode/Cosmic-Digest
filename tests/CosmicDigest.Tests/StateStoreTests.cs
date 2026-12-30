@@ -188,7 +188,7 @@ public sealed class StateStoreTests
             "email-failed",
             now,
             "Cosmic Digest",
-            "bounced",
+            "request_rejected",
             now,
             IncludedItems: new[] { failed.Article });
         var changed = StateStore.RestoreEligibilityForFailedDelivery(
@@ -235,10 +235,10 @@ public sealed class StateStoreTests
 
         var failure = pending with { Status = "bounced", StatusAtUtc = now.AddHours(1) };
         StateStore.RecordDelivery(restored, failure);
-        Assert.True(StateStore.RestoreEligibilityForFailedDelivery(restored, failure, now.AddHours(1)));
-        Assert.Empty(restored.ReviewedArticles);
-        Assert.Empty(restored.ReviewedEvents);
-        Assert.Equal(candidate.Article.Link, Assert.Single(restored.DeliveryRetries).Article.Link);
+        Assert.False(StateStore.RestoreEligibilityForFailedDelivery(restored, failure, now.AddHours(1)));
+        Assert.Equal(candidate.Article.Link, Assert.Single(restored.ReviewedArticles).Link);
+        Assert.Single(restored.ReviewedEvents);
+        Assert.Empty(restored.DeliveryRetries);
     }
 
     [Theory]

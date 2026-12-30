@@ -413,7 +413,7 @@ public sealed class FinalReviewRegressionTests
             "email-query",
             Now,
             "Digest",
-            "bounced",
+            "request_rejected",
             Now,
             IncludedItems: new[] { article });
         Assert.True(StateStore.RestoreEligibilityForFailedDelivery(state, failure, Now.AddMinutes(1)));

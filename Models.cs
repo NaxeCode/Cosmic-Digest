@@ -89,7 +89,11 @@ public sealed record DeliveryAttempt(
     string Status,
     DateTimeOffset StatusAtUtc,
     string? IdempotencyKey = null,
-    IReadOnlyList<NewsItem>? IncludedItems = null);
+    IReadOnlyList<NewsItem>? IncludedItems = null,
+    IReadOnlyList<string>? IncludedEventKeys = null)
+{
+    public DeliveryTransition Transition => DeliveryTransition.FromProvider(Status);
+}
 
 public sealed record PendingEmailPayload(
     string Sender,
@@ -117,6 +121,8 @@ public sealed class PendingDigestSend
 {
     public string IdempotencyKey { get; set; } = "";
     public DateTimeOffset PreparedAtUtc { get; set; }
+    public DeliveryTransition Transition { get; set; } = new(DeliveryState.Prepared, DeliveryReason.PayloadPrepared);
+    public DateTimeOffset? StatusAtUtc { get; set; }
     public List<string> EventKeys { get; set; } = new();
     public List<string> EventTitles { get; set; } = new();
     public string PayloadNonce { get; set; } = "";
@@ -189,6 +195,7 @@ public sealed class StateOfWorld
     public List<ReviewedEvent> ReviewedEvents { get; set; } = new();
     public List<FeedHealthState> FeedHealth { get; set; } = new();
     public List<DeliveryAttempt> Deliveries { get; set; } = new();
+    public HashSet<string> BlockedDeliveryIdentities { get; set; } = new(StringComparer.Ordinal);
     public List<PendingDigestSend> PendingDigestSends { get; set; } = new();
     public List<DeliveryRetryItem> DeliveryRetries { get; set; } = new();
     public List<RunMetrics> RecentRuns { get; set; } = new();
