@@ -23,8 +23,8 @@ jobs:
     timeout-minutes: 15
     env:
       RESEND_VERIFY_DELIVERY: ${{ vars.RESEND_VERIFY_DELIVERY || 'true' }}
-      BRAND_NAME: ${{ vars.BRAND_NAME || 'Stella · Cosmic Digest' }}
-      BRAND_AVATAR_URL: ${{ vars.BRAND_AVATAR_URL || 'https://raw.githubusercontent.com/NaxeCode/Cosmic-Digest/main/assets/brand/stella-avatar-128.png' }}
+      BRAND_NAME: ${{ vars.BRAND_NAME || 'feedbrief' }}
+      BRAND_AVATAR_URL: ${{ vars.BRAND_AVATAR_URL || 'https://raw.githubusercontent.com/NaxeCode/feedbrief/main/assets/brand/stella-avatar-128.png' }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-6-astra' }}
       OPENAI_REASONING_EFFORT: ${{ vars.OPENAI_REASONING_EFFORT || 'xhigh' }}
 
